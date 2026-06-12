@@ -1,0 +1,71 @@
+name: Snyk Security Scan (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      severity-threshold:
+        description: "Fail on: critical, high, medium, low"
+        required: false
+        type: string
+        default: "high"
+      install-command:
+        description: "Command to install deps — e.g. 'npm ci', 'pip install -r requirements.txt', 'mvn dependency:resolve'"
+        required: false
+        type: string
+        default: ""
+      working-directory:
+        description: "Folder to scan — leave blank for repo root"
+        required: false
+        type: string
+        default: "."
+    secrets:
+      SNYK_TOKEN:
+        required: true
+
+jobs:
+  snyk-scan:
+    name: Snyk Delta Scan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Snyk CLI and snyk-delta
+        run: npm install -g snyk snyk-delta
+
+      - name: Authenticate Snyk
+        run: snyk auth ${{ secrets.SNYK_TOKEN }}
+
+      - name: Install project dependencies
+        if: inputs.install-command != ''
+        run: ${{ inputs.install-command }}
+
+      - name: Run Snyk test and save results
+        run: |
+          snyk test \
+            --all-projects \
+            --severity-threshold=${{ inputs.severity-threshold }} \
+            --json-file-output=snyk-current.json || true
+
+      - name: Update Snyk baseline (main branch only)
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        run: snyk monitor --all-projects
+
+      - name: Run snyk-delta (fail on NEW vulns only)
+        run: |
+          snyk-delta \
+            --baselineOrg ${{ vars.SNYK_ORG_ID }} \
+            --severity-threshold=${{ inputs.severity-threshold }} \
+            --currentResults snyk-current.json
+
+      - name: Upload scan results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snyk-results-${{ github.run_number }}
+          path: ${{ inputs.working-directory }}/snyk-current.json
+          retention-days: 30
